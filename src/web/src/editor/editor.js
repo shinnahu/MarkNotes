@@ -5,7 +5,7 @@ import {
   EditorView, keymap, drawSelection, dropCursor, highlightSpecialChars, rectangularSelection,
   crosshairCursor, lineNumbers, placeholder,
 } from '@codemirror/view';
-import { EditorState, Compartment, Facet } from '@codemirror/state';
+import { EditorState, EditorSelection, Compartment, Facet } from '@codemirror/state';
 import { history, defaultKeymap, historyKeymap, undo, redo, selectAll } from '@codemirror/commands';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { languages } from '@codemirror/language-data';
@@ -115,7 +115,8 @@ function extensions(ref, readOnly) {
     rectangularSelection(),
     crosshairCursor(),
     highlightSelectionMatches({ minSelectionLength: 2, maxMatches: 300 }),
-    search({ top: true }),
+    // Find next / previous / replace: the match goes to the middle of the view, not to its bottom edge.
+    search({ top: true, scrollToMatch: (range) => EditorView.scrollIntoView(range, { y: 'center' }) }),
     indentUnit.of('    '),
     EditorState.tabSize.of(4),
     syntaxHighlighting(appHighlight),
@@ -280,14 +281,19 @@ export function setReadOnly(readOnly) {
   if (view) view.dispatch({ effects: readOnlyC.reconfigure(EditorState.readOnly.of(readOnly)) });
 }
 
+// Bumped to cancel a scroll restore still waiting for its frames (revealTerm scrolls to a match instead).
+let scrollRestore = 0;
+
 /** Shows a state in the view and restores its scroll position. */
 export function showState(state, scrollTop = 0) {
   state = freshen(state);
   view.setState(state);
   stateVersion.set(view.state, configVersion);
+  const token = ++scrollRestore;
   requestAnimationFrame(() => {
+    if (token !== scrollRestore) return;
     view.scrollDOM.scrollTop = scrollTop;
-    requestAnimationFrame(() => { view.scrollDOM.scrollTop = scrollTop; });
+    requestAnimationFrame(() => { if (token === scrollRestore) view.scrollDOM.scrollTop = scrollTop; });
   });
   return view.state;
 }
@@ -308,12 +314,15 @@ export function revealTerm(term) {
   if (!view || !term) return;
   const q = term.replace(/^"|"$/g, '').split(/\s+/)[0];
   if (!q) return;
+  scrollRestore++; // the match decides where the note opens, not its last scroll position
   view.dispatch({ effects: setSearchQuery.of(new SearchQuery({ search: q, caseSensitive: false })) });
-  // Move to the first match without opening the panel.
+  // Move to the first match without opening the panel, with the match in the middle of the view.
   const text = view.state.doc.toString().toLowerCase();
   const i = text.indexOf(q.toLowerCase());
-  if (i >= 0) view.dispatch({ selection: { anchor: i, head: i + q.length }, scrollIntoView: true });
-  else findNext(view);
+  if (i >= 0) {
+    const range = EditorSelection.range(i, i + q.length);
+    view.dispatch({ selection: EditorSelection.create([range]), effects: EditorView.scrollIntoView(range, { y: 'center' }) });
+  } else findNext(view);
 }
 
 export { openSearchPanel };
